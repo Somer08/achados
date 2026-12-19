@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Achados</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#16233b">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--ink:#16233b;--sig:#ffc83d;--mute:#5b6678;--line:#d9dee7}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink)}
+#map{position:fixed;inset:0}
+button{font:inherit;cursor:pointer}
+#count{position:fixed;z-index:1200;top:calc(12px + env(safe-area-inset-top));left:12px;background:var(--ink);color:#fff;padding:7px 13px;border-radius:999px;font-size:14px}
+#fab{position:fixed;z-index:1200;left:50%;transform:translateX(-50%);bottom:calc(24px + env(safe-area-inset-bottom));background:var(--sig);color:var(--ink);border:3px solid var(--ink);border-radius:999px;padding:15px 26px;font-size:18px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.35)}
+#me{position:fixed;z-index:1200;right:12px;bottom:calc(30px + env(safe-area-inset-bottom));width:48px;height:48px;border-radius:50%;background:#fff;border:2px solid var(--ink);font-size:22px}
+body.sheet #fab,body.sheet #me{display:none}
+#msg{position:fixed;z-index:1300;left:50%;top:calc(60px + env(safe-area-inset-top));transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 16px;border-radius:10px;font-size:15px;max-width:90vw;display:none}
+#sheet{position:fixed;z-index:1250;left:0;right:0;bottom:0;max-height:84dvh;overflow:auto;background:#fff;border-radius:18px 18px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));box-shadow:0 -6px 24px rgba(0,0,0,.28);transform:translateY(105%);transition:transform .2s}
+#sheet.open{transform:none}
+@media (prefers-reduced-motion:reduce){#sheet{transition:none}}
+h2{margin:0 0 6px;font-size:20px}
+p{margin:6px 0}
+.hint{color:var(--mute);font-size:14px}
+label{display:block;margin:12px 0 4px;font-weight:600;font-size:15px}
+input[type=text]{width:100%;padding:12px;border:2px solid var(--line);border-radius:10px;font:inherit}
+input[type=text]:focus,button:focus-visible{outline:3px solid var(--sig);outline-offset:1px;border-color:var(--ink)}
+.row{display:flex;gap:10px;margin-top:16px}
+.row button{flex:1}
+button.main{background:var(--ink);color:#fff;border:0;border-radius:10px;padding:13px;font-weight:700}
+button.ghost{background:#fff;color:var(--ink);border:2px solid var(--ink);border-radius:10px;padding:11px}
+button.danger{color:#a3262a;border-color:#a3262a;width:100%;margin-top:10px}
+.seg{display:flex;gap:8px}
+.seg button{flex:1;background:#fff;border:2px solid var(--line);border-radius:10px;padding:10px;font-size:16px}
+.seg button.on{border-color:var(--ink);background:var(--sig);font-weight:700}
+.add{display:block;text-align:center;padding:13px;border:2px dashed var(--ink);border-radius:10px;font-weight:700;margin-top:12px}
+.thumbs,.strip{display:flex;gap:8px;overflow-x:auto;margin-top:8px}
+.thumbs div{position:relative;flex:none}
+.thumbs img{height:84px;border-radius:8px;display:block}
+.thumbs b{position:absolute;top:2px;right:2px;background:var(--ink);color:#fff;width:24px;height:24px;border-radius:50%;text-align:center;line-height:24px;font-size:14px}
+.strip img{height:230px;max-width:86%;border-radius:10px;flex:none;object-fit:cover}
+.pin{width:40px;height:40px;border-radius:50%;background:var(--sig);border:3px solid var(--ink);display:grid;place-items:center;font-size:21px;box-shadow:0 2px 6px rgba(0,0,0,.4)}
+.me{width:16px;height:16px;border-radius:50%;background:#1a73e8;border:3px solid #fff;box-shadow:0 0 0 2px #1a73e8}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="count"></div>
+<div id="msg" role="status"></div>
+<button id="me" aria-label="Minha localização">📍</button>
+<button id="fab">🐶 Encontrei um animal</button>
+<div id="sheet"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ICON = {cao:'🐶', gato:'🐱', outro:'🐾'};
+const NOME = {cao:'Cão', gato:'Gato', outro:'Animal'};
+const fmt = ts => new Date(ts).toLocaleString('pt-BR', {dateStyle:'short', timeStyle:'short'});
+
+/* ---------- Armazenamento (IndexedDB): cada registro é gravado na hora ---------- */
+const dbp = new Promise((res, rej) => {
+  const r = indexedDB.open('achados', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('r', {keyPath:'id'});
+  r.onsuccess = () => res(r.result);
+  r.onerror = () => rej(r.error);
+});
+const tx = (mode, fn) => dbp.then(d => new Promise((res, rej) => {
+  const t = d.transaction('r', mode), q = fn(t.objectStore('r'));
+  t.oncomplete = () => res(q && q.result);
+  t.onerror = () => rej(t.error);
+}));
+
+/* ---------- Mapa ---------- */
+const map = L.map('map', {zoomControl:false}).setView([-14.2, -51.9], 4);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, attribution:'© OpenStreetMap'}).addTo(map);
+L.control.zoom({position:'topright'}).addTo(map);
+const layer = L.layerGroup().addTo(map);
+const recs = new Map();
+let meDot = null, mode = '', urls = [], draft = null, files = [], kind = 'cao';
+
+const pinIcon = k => L.divIcon({className:'', html:`<div class="pin">${ICON[k]}</div>`, iconSize:[40,40], iconAnchor:[20,20]});
+const pin = r => L.marker([r.lat, r.lng], {icon:pinIcon(r.kind)}).on('click', () => showDetail(r.id)).addTo(layer);
+
+function toast(t, ms = 2500) {
+  const m = $('#msg'); m.textContent = t; m.style.display = t ? 'block' : 'none';
+  if (t && ms) setTimeout(() => { if (m.textContent === t) m.style.display = 'none'; }, ms);
+}
+function updCount() { $('#count').textContent = `🐾 ${recs.size} ${recs.size === 1 ? 'registro' : 'registros'}`; }
+
+async function load() {
+  const all = await tx('readonly', s => s.getAll());
+  recs.clear(); layer.clearLayers();
+  all.forEach(r => { recs.set(r.id, r); pin(r); });
+  updCount();
+}
+
+map.on('locationfound', e => {
+  if (meDot) map.removeLayer(meDot);
+  meDot = L.marker(e.latlng, {icon:L.divIcon({className:'', html:'<div class="me"></div>', iconSize:[16,16], iconAnchor:[8,8]}), interactive:false}).addTo(map);
+});
+map.on('locationerror', () => toast('Não consegui sua localização. Ative o GPS e a permissão do navegador.', 4000));
+const locate = () => map.locate({setView:true, maxZoom:17, enableHighAccuracy:true});
+$('#me').onclick = locate;
+
+/* ---------- Painel inferior ---------- */
+function openSheet(html, m) {
+  mode = m; $('#sheet').innerHTML = html; $('#sheet').classList.add('open'); document.body.classList.add('sheet');
+}
+function closeSheet() {
+  $('#sheet').classList.remove('open'); document.body.classList.remove('sheet');
+  urls.forEach(u => URL.revokeObjectURL(u)); urls = [];
+  if (draft) { map.removeLayer(draft); draft = null; }
+  files = []; mode = '';
+}
+map.on('click', () => { if (mode === 'detail') closeSheet(); });
+
+/* ---------- Novo registro ---------- */
+async function shrink(file) {
+  const b = await createImageBitmap(file);
+  const s = Math.min(1, 1280 / Math.max(b.width, b.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(b.width * s); c.height = Math.round(b.height * s);
+  c.getContext('2d').drawImage(b, 0, 0, c.width, c.height);
+  return new Promise(r => c.toBlob(r, 'image/jpeg', .82));
+}
+
+function drawThumbs() {
+  urls.forEach(u => URL.revokeObjectURL(u)); urls = [];
+  $('#th').innerHTML = '';
+  files.forEach((b, i) => {
+    const u = URL.createObjectURL(b); urls.push(u);
+    const d = document.createElement('div');
+    d.innerHTML = `<img src="${u}" alt="Foto ${i + 1}"><b aria-label="Remover foto">✕</b>`;
+    d.querySelector('b').onclick = () => { files.splice(i, 1); drawThumbs(); };
+    $('#th').appendChild(d);
+  });
+}
+
+async function start() {
+  closeSheet(); kind = 'cao';
+  toast('Obtendo localização…', 0);
+  let pos = null;
+  try {
+    pos = await new Promise((ok, no) => navigator.geolocation.getCurrentPosition(ok, no, {enableHighAccuracy:true, timeout:15000, maximumAge:0}));
+  } catch (e) {}
+  toast('');
+  const c = pos ? [pos.coords.latitude, pos.coords.longitude] : [map.getCenter().lat, map.getCenter().lng];
+  draft = L.marker(c, {draggable:true, icon:pinIcon('cao')}).addTo(map);
+  map.setView(c, 18);
+  openSheet(`
+    <h2>Novo avistamento</h2>
+    <p class="hint">${pos ? 'Local marcado pelo GPS. Arraste o pino se precisar ajustar.' : 'Sem GPS: arraste o pino até o local onde o animal está.'}</p>
+    <div class="seg" id="kinds">
+      <button data-k="cao" class="on">🐶 Cão</button><button data-k="gato">🐱 Gato</button><button data-k="outro">🐾 Outro</button>
+    </div>
+    <label class="add"><input id="ph" type="file" accept="image/*" multiple hidden>📷 Adicionar fotos</label>
+    <div class="thumbs" id="th"></div>
+    <label for="ref">Ponto de referência</label>
+    <input id="ref" type="text" placeholder="Ex.: em frente à padaria, perto da praça">
+    <p class="hint">Data e hora são registradas ao salvar.</p>
+    <div class="row"><button class="ghost" id="cancel">Cancelar</button><button class="main" id="save">Salvar</button></div>`, 'form');
+  $('#kinds').onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    kind = b.dataset.k;
+    document.querySelectorAll('#kinds button').forEach(x => x.classList.toggle('on', x === b));
+    draft.setIcon(pinIcon(kind));
+  };
+  $('#ph').onchange = async e => {
+    toast('Preparando fotos…', 0);
+    for (const f of e.target.files) { try { files.push(await shrink(f)); } catch (x) {} }
+    e.target.value = ''; toast(''); drawThumbs();
+  };
+  $('#cancel').onclick = closeSheet;
+  $('#save').onclick = async () => {
+    const ll = draft.getLatLng();
+    const r = {id:Date.now().toString(36) + Math.random().toString(36).slice(2, 6), lat:ll.lat, lng:ll.lng, ts:Date.now(), ref:$('#ref').value.trim(), kind, photos:files.slice()};
+    try {
+      await tx('readwrite', s => s.put(r));
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+    } catch (e) { toast('Não foi possível salvar. Verifique o espaço do aparelho.', 4000); return; }
+    recs.set(r.id, r); pin(r); updCount();
+    files = []; closeSheet(); toast('Registro salvo');
+  };
+}
+$('#fab').onclick = start;
+
+/* ---------- Detalhes ---------- */
+function showDetail(id) {
+  const r = recs.get(id); if (!r) return;
+  closeSheet();
+  const imgs = r.photos.map((b, i) => { const u = URL.createObjectURL(b); urls.push(u); return `<img src="${u}" alt="Foto ${i + 1}">`; }).join('');
+  openSheet(`
+    ${imgs ? `<div class="strip">${imgs}</div>` : ''}
+    <h2>${ICON[r.kind]} ${NOME[r.kind]} avistado</h2>
+    <p>🕒 ${fmt(r.ts)}</p>
+    <p>📌 ${r.ref ? esc(r.ref) : '<span class="hint">Sem ponto de referência</span>'}</p>
+    <div class="row"><button class="main" id="share">Compartilhar</button><button class="ghost" id="go">Abrir no mapa</button></div>
+    <div class="row"><button class="ghost" id="close">Fechar</button></div>
+    <button class="ghost danger" id="del">Excluir registro</button>`, 'detail');
+  $('#close').onclick = closeSheet;
+  $('#go').onclick = () => window.open(`https://www.google.com/maps/search/?api=1&query=${r.lat},${r.lng}`, '_blank');
+  $('#share').onclick = () => {
+    const text = `Animal encontrado (${NOME[r.kind].toLowerCase()}) em ${fmt(r.ts)}.\nReferência: ${r.ref || 'não informada'}\nLocal: https://www.google.com/maps/search/?api=1&query=${r.lat},${r.lng}`;
+    const fl = r.photos.map((b, i) => new File([b], `animal-${i + 1}.jpg`, {type:'image/jpeg'}));
+    if (navigator.canShare && fl.length && navigator.canShare({files:fl})) navigator.share({text, files:fl}).catch(() => {});
+    else if (navigator.share) navigator.share({text}).catch(() => {});
+    else navigator.clipboard.writeText(text).then(() => toast('Texto copiado'));
+  };
+  $('#del').onclick = async () => {
+    if (!confirm('Excluir este registro e as fotos?')) return;
+    await tx('readwrite', s => s.delete(id));
+    closeSheet(); await load(); toast('Registro excluído');
+  };
+}
+
+load().then(locate);
+if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('sw.js'));
+</script>
+</body>
+</html>
